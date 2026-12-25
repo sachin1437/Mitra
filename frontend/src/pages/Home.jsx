@@ -1,18 +1,23 @@
 import { Phone } from 'lucide-react'
 import { Link } from 'react-router-dom'
-import ConversationDemo from '@/components/ConversationDemo'
+import Aurora from '@/components/Aurora'
+import Bento from '@/components/Bento'
+import Console from '@/components/Console'
 import DownloadButton from '@/components/DownloadButton'
+import Pipeline from '@/components/Pipeline'
 import PrivacyDemo from '@/components/PrivacyDemo'
 import Robot from '@/robot/Robot'
 import { APK, HELPLINE } from '@/site'
 import { usePageTitle } from './usePageTitle'
 
-const TRAITS = [
-  ['Always there', "2am or 2pm. No appointment, and no explaining yourself twice."],
-  ['No judgment', "Say the messy, half-formed thing. There's no face to read and no friendship to protect afterwards."],
-  ['Speaks like you', 'English, Hindi, or the mix you actually text in. Never therapy-speak.'],
-  ['Listens first', 'It asks about your life before it offers advice, and gives advice when you ask for it.'],
+const FACTS = [
+  ['AES-256', 'encryption for saved chats'],
+  ['0', 'incognito messages stored'],
+  ['2am', 'or 2pm, it’s always there'],
+  ['Hinglish', 'and English, mixed freely'],
 ]
+
+const PROBLEM = 'Most people don’t tell anyone. Not until things are already bad. Mitra is for the gap before a therapist, a friend or your family is reachable.'
 
 const QUESTIONS = [
   ['Is Mitra a therapist?', "No. Mitra is an AI friend to talk to. It can't diagnose or treat anything, and it will point you to real people when something sounds serious."],
@@ -28,43 +33,30 @@ export default function Home() {
   return (
     <>
       <section className="hero">
-        <div className="wrap hero-grid">
-          <div className="hero-copy">
-            <h1>A friend who never forgets to keep your secret.</h1>
-            <p>Mitra is an AI companion for the moments people usually face alone, starting with India’s college students.</p>
-            <div className="hero-actions">
-              <DownloadButton />
-              <a className="text-link" href="#main">See how it talks</a>
-            </div>
-            <p className="fine">Version {APK.version}, {APK.size}</p>
+        <Aurora />
+        <div className="wrap hero-copy">
+          <h1>A friend who never forgets to keep your secret.</h1>
+          <p>Mitra is an AI companion for the moments people usually face alone, starting with India’s college students.</p>
+          <div className="hero-actions">
+            <DownloadButton />
+            <a className="button button-glass" href="#features">See what it does</a>
           </div>
-          <div className="hero-stage"><Robot talks priority /></div>
+          <p className="fine">Version {APK.version}, {APK.size}</p>
         </div>
+        <Console />
       </section>
 
-      <ConversationDemo />
+      <dl className="wrap facts-row">
+        {FACTS.map(([value, label]) => <div key={label}><dt>{value}</dt><dd>{label}</dd></div>)}
+      </dl>
 
-      <section id="about" className="band">
-        <div className="wrap">
-          <h2>Most people don’t tell anyone. That’s the actual problem.</h2>
-          <div className="band-copy">
-            <p>Between pressure, family expectations and the stigma around therapy, most people don’t reach out until things are already bad.</p>
-            <p>Mitra isn’t trying to replace a therapist, a friend or your family. It’s for the gap before any of them are reachable.</p>
-          </div>
-        </div>
+      <section id="about" className="wrap problem">
+        <h2>{PROBLEM.split(' ').map((word, index) => <span key={index}>{word} </span>)}</h2>
       </section>
 
-      <section className="section wrap traits">
-        <div className="traits-quote">
-          <p className="said said-other"><span>Most assistants</span>“How can I help you today?”</p>
-          <h2 className="said"><span>Mitra</span>“You can start wherever you want.”</h2>
-        </div>
-        <dl>
-          {TRAITS.map(([title, text]) => <div key={title}><dt>{title}</dt><dd>{text}</dd></div>)}
-        </dl>
-      </section>
-
+      <Bento />
       <PrivacyDemo />
+      <Pipeline />
 
       <section id="safety" className="section wrap safety">
         <div>
@@ -76,15 +68,6 @@ export default function Home() {
           <strong>{HELPLINE.number}</strong>
           <span><Phone size={20} aria-hidden="true" /> Call {HELPLINE.name}</span>
         </a>
-      </section>
-
-      <section id="technology" className="section wrap path">
-        <h2>What happens when you press send</h2>
-        <ol>
-          <li><h3>A safety check</h3><p>Your words are checked for signs of crisis first, before any AI is involved.</p></li>
-          <li><h3>A reply is written</h3><p>The recent part of the chat goes to the AI, so the answer fits what you said.</p></li>
-          <li><h3>It’s locked away, or forgotten</h3><p>Saved chats are encrypted and stored in your account. Incognito chats aren’t stored.</p></li>
-        </ol>
       </section>
 
       <section id="install" className="section install">
@@ -110,6 +93,7 @@ export default function Home() {
       </section>
 
       <section className="closing">
+        <Aurora />
         <div className="wrap closing-grid">
           <div className="closing-stage"><Robot /></div>
           <div>

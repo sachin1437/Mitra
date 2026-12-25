@@ -23,11 +23,14 @@ export async function mountRobot(canvas, { signal, onLost }) {
   const camera = new PerspectiveCamera(26, 1, 0.1, 20)
   camera.position.set(0, 0.04, 2.6)
 
-  const key = new DirectionalLight('#fff8ee', 2.3)
-  key.position.set(2, 3, 4)
-  const rim = new DirectionalLight('#ffc46b', 1.6)
-  rim.position.set(-3, 1.5, -2)
-  scene.add(new AmbientLight('#ffffff', 1.7), key, rim)
+  // One lamp in front, with warm and rose light catching the edges from behind.
+  const lights = [['#fff4e4', 1.9, [1.5, 2.5, 4]], ['#ffa53a', 5.5, [-3, 1, -1.6]], ['#ff5f8a', 4.5, [3, 0.6, -1.6]]]
+  for (const [color, strength, position] of lights) {
+    const light = new DirectionalLight(color, strength)
+    light.position.set(...position)
+    scene.add(light)
+  }
+  scene.add(new AmbientLight('#ffe9e2', 1.15))
 
   const robot = new Group()
   robot.add(gltf.scene.clone())

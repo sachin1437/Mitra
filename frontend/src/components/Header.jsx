@@ -6,7 +6,7 @@ import DownloadButton from './DownloadButton'
 import Logo from './Logo'
 
 const LINKS = [
-  ['How it feels', '/#main'],
+  ['What it does', '/#features'],
   ['Privacy', '/#privacy'],
   ['Safety', '/#safety'],
   ['Questions', '/#questions'],

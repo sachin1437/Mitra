@@ -1,7 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 
-const LINES = ['hey. long day?', 'no rush. start anywhere.', "i'm up too.", 'kya chal raha hai?']
-
 function canAnimate() {
   return !window.matchMedia('(prefers-reduced-motion: reduce)').matches && !navigator.connection?.saveData
 }
@@ -11,11 +9,10 @@ function canAnimate() {
  * A still picture shows first and stays if 3D is unavailable. The 3D version only
  * runs while the box is on screen.
  */
-export default function Robot({ talks = false, priority = false }) {
+export default function Robot({ onTap, priority = false }) {
   const hostRef = useRef(null)
   const [near, setNear] = useState(false)
   const [live, setLive] = useState(false)
-  const [line, setLine] = useState(-1)
 
   useEffect(() => {
     if (!canAnimate()) return undefined
@@ -47,10 +44,11 @@ export default function Robot({ talks = false, priority = false }) {
     }
   }, [near])
 
-  const speak = () => {
-    setLine((current) => (current + 1) % LINES.length)
-    hostRef.current.dispatchEvent(new Event('robot:hop'))
-  }
+  useEffect(() => {
+    const hop = () => hostRef.current?.dispatchEvent(new Event('robot:hop'))
+    window.addEventListener('mitra:reply', hop)
+    return () => window.removeEventListener('mitra:reply', hop)
+  }, [])
 
   const still = (
     <img src="/robot.webp" width="900" height="900" alt="" fetchPriority={priority ? 'high' : 'auto'} loading={priority ? 'eager' : 'lazy'} />
@@ -58,13 +56,10 @@ export default function Robot({ talks = false, priority = false }) {
 
   return (
     <div className="robot" data-live={live || undefined}>
-      {talks ? (
-        <button type="button" className="robot-body" ref={hostRef} onClick={speak} aria-label="Say hi to Mitra">{still}</button>
+      {onTap ? (
+        <button type="button" className="robot-body" ref={hostRef} onClick={onTap} aria-label="Play the next sample chat">{still}</button>
       ) : (
         <div className="robot-body" ref={hostRef}>{still}</div>
-      )}
-      {talks && (
-        <p className="robot-line" role="status">{line >= 0 && <span key={line}>{LINES[line]}</span>}</p>
       )}
     </div>
   )
