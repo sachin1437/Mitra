@@ -1,89 +1,22 @@
-import { createContext, useContext, useEffect, useMemo, useState } from "react"
+import { createContext, useContext, useEffect, useState } from 'react'
 
-const ThemeProviderContext = createContext()
+const STORAGE_KEY = 'vite-ui-theme' // kept so returning visitors keep their choice
+const ThemeContext = createContext(null)
 
-export function ThemeProvider({
-  children,
-  defaultTheme = "system",
-  storageKey = "vite-ui-theme",
-  ...props
-}) {
-  const [theme, setTheme] = useState(
-    () => localStorage.getItem(storageKey) || defaultTheme
-  )
-  const [resolvedTheme, setResolvedTheme] = useState("light")
-  const [transitionTimer, setTransitionTimer] = useState(null)
+export function ThemeProvider({ children }) {
+  // public/theme.js has already set the class, before the first paint.
+  const [theme, setTheme] = useState(() => (document.documentElement.classList.contains('light') ? 'light' : 'dark'))
 
   useEffect(() => {
-    const root = window.document.documentElement
-    root.classList.remove("light", "dark")
-
-    if (theme === "system") {
-      const media = window.matchMedia("(prefers-color-scheme: dark)")
-      const systemTheme = media.matches ? "dark" : "light"
-      setResolvedTheme(systemTheme)
-      root.classList.add(systemTheme)
-      root.style.colorScheme = systemTheme
-
-      const handleChange = (event) => {
-        const nextTheme = event.matches ? "dark" : "light"
-        setResolvedTheme(nextTheme)
-        root.classList.remove("light", "dark")
-        root.classList.add(nextTheme)
-        root.style.colorScheme = nextTheme
-      }
-
-      media.addEventListener("change", handleChange)
-
-      return () => {
-        media.removeEventListener("change", handleChange)
-        root.style.colorScheme = ""
-      }
-    }
-
-    setResolvedTheme(theme)
-    root.classList.add(theme)
-    root.style.colorScheme = theme
-
-    return () => {
-      root.style.colorScheme = ""
-    }
+    const root = document.documentElement
+    root.classList.toggle('light', theme === 'light')
+    root.classList.toggle('dark', theme === 'dark')
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'light' ? '#f5f1f6' : '#1b1118')
+    try { localStorage.setItem(STORAGE_KEY, theme) } catch { /* private browsing */ }
   }, [theme])
 
-  const value = useMemo(
-    () => ({
-      theme,
-      resolvedTheme,
-      setTheme: (nextTheme) => {
-        const root = window.document.documentElement
-        root.classList.add("theme-switching")
-        if (transitionTimer) {
-          window.clearTimeout(transitionTimer)
-        }
-        setTransitionTimer(
-          window.setTimeout(() => {
-            root.classList.remove("theme-switching")
-          }, 500)
-        )
-        localStorage.setItem(storageKey, nextTheme)
-        setTheme(nextTheme)
-      },
-    }),
-    [resolvedTheme, storageKey, theme, transitionTimer]
-  )
-
-  return (
-    <ThemeProviderContext.Provider {...props} value={value}>
-      {children}
-    </ThemeProviderContext.Provider>
-  )
+  const toggleTheme = () => setTheme((current) => (current === 'dark' ? 'light' : 'dark'))
+  return <ThemeContext.Provider value={{ theme, toggleTheme }}>{children}</ThemeContext.Provider>
 }
 
-export const useTheme = () => {
-  const context = useContext(ThemeProviderContext)
-
-  if (context === undefined)
-    throw new Error("useTheme must be used within a ThemeProvider")
-
-  return context
-}
+export const useTheme = () => useContext(ThemeContext)
