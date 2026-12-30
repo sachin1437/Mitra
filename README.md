@@ -28,7 +28,7 @@ Built solo, currently unregistered as any legal entity.
 ```
  Frontend (Netlify)    Backend (Render)       Data (Firebase)
 +-------------------+      +-------------------+      +-------------------+
-| Vanilla JS PWA    | ---> | FastAPI           | ---> | Auth              |
+| React site + PWA  | ---> | FastAPI           | ---> | Auth              |
 | Web Crypto API    | <--- | crypto_utils.py   | <--- | Firestore         |
 | Firebase SDK      |      | Firebase Admin    |      | (ciphertext only) |
 |                   |      | Gemini 2.5 Flash  |      |                   |
@@ -40,7 +40,7 @@ The backend never stores chat content. It just derives session keys and calls
 Gemini for a reply. Incognito chats never reach this pipeline at all, they
 stay client-side only.
 
-- **Frontend:** vanilla JS, Three.js background, Firebase Auth/Firestore, Web Crypto API for client-side encryption
+- **Frontend:** React + Vite landing page, vanilla JS chat (`frontend/src/chat`), Three.js, Firebase Auth/Firestore, Web Crypto API for client-side encryption
 - **Backend:** FastAPI on Render, Google Gemini 2.5 Flash for generation, Firebase Admin SDK for verifying sessions
 - **Encryption:** AES-256-GCM with HKDF key derivation, handed off per session over TLS. See `crypto_utils.py` and `crypto-utils.js`
 - **Crisis detection:** layered. A deterministic phrase/pattern net comes first and is guaranteed to fire, backed up by Gemini's own safety-aware persona as a second layer
@@ -55,7 +55,22 @@ cp .env.example .env      # fill in GEMINI_API_KEY, MITRA_MASTER_KEY, FIREBASE_S
 uvicorn main:app --reload --port 8000
 ```
 
-Open `frontend/index.html` through Live Server (or any static server) pointed at your local backend. Set `API_BASE` in `index.html` accordingly.
+In a second terminal:
+
+```bash
+cd frontend
+npm install
+cp .env.example .env.local   # points the chat at your local backend
+npm run dev                  # http://localhost:5500, chat at /src/chat/app.html
+```
+
+Backend tests: `pip install pytest httpx`, then `python -m pytest test_api.py` in `backend/`.
+
+### Which keys are secret
+
+- `GEMINI_API_KEY`, `MITRA_MASTER_KEY` and `FIREBASE_SERVICE_ACCOUNT_B64` are secrets. They live in the backend host's environment and nowhere else.
+- The Firebase web config in `frontend/src/chat/firebase.js` is public by design and always visible in the browser. Data is protected by the Firestore rules (`firestore-chat.rules`, `firestore-metrics.rules`), so make sure they are deployed. Also restrict that key to your domains in Google Cloud Console.
+- Anything named `VITE_*` ends up in the browser. Never put a secret there.
 
 ### Required environment variables (backend)
 
@@ -66,6 +81,7 @@ Open `frontend/index.html` through Live Server (or any static server) pointed at
 | `FIREBASE_SERVICE_ACCOUNT_B64` | Base64-encoded Firebase service account JSON, used to verify login tokens server-side |
 | `ALLOWED_ORIGINS` | Comma-separated list of allowed frontend origins (CORS) |
 | `MAX_DAILY_MSGS` / `PER_IP_DAILY` | Optional cost-ceiling tuning |
+| `REQUIRE_CHAT_AUTH` | Optional. `true` makes `/chat` need a login (crisis replies never do). Turn on once every released app sends the login token |
 
 ## Testing the crisis detector
 

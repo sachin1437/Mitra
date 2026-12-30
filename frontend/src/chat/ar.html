@@ -4,27 +4,11 @@
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport"
-        content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no" />
+        content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#1a1233" />
     <title>Mitra — AR Avatar</title>
-    <link rel="icon" type="image/x-icon" href="favicon.ico" />
-
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-        href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,300..600;1,9..144,300..500&family=Hanken+Grotesk:wght@400;500;600;700&display=swap"
-        rel="stylesheet" />
-
-    <!--
-  ========================================================================
-  SWAP-IN POINT: replace MODEL_GLB_URL / MODEL_USDZ_URL below (in the
-  <model-viewer> tag) with the real Mitra avatar export once the
-  self-hosted rigged GLB/USDZ pipeline is ready. Everything else on this
-  page is model-agnostic and needs no changes.
-  ========================================================================
--->
-
-    <script type="module" src="https://unpkg.com/@google/model-viewer/dist/model-viewer.min.js"></script>
+    <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
 
     <style>
         :root {
@@ -67,7 +51,7 @@
                 var(--ind-deep);
             background-attachment: fixed;
             color: var(--text);
-            font-family: "Hanken Grotesk", system-ui, sans-serif;
+            font-family: "Hanken Grotesk Variable", system-ui, sans-serif;
             -webkit-font-smoothing: antialiased;
             position: fixed;
             inset: 0;
@@ -91,8 +75,8 @@
             background: rgba(255, 255, 255, .08);
             border: 1.5px solid var(--line);
             color: var(--text);
-            width: 38px;
-            height: 38px;
+            width: 44px;
+            height: 44px;
             border-radius: 50%;
             cursor: pointer;
             display: grid;
@@ -111,7 +95,7 @@
             display: flex;
             align-items: center;
             gap: .5rem;
-            font-family: "Fraunces", serif;
+            font-family: "Fraunces Variable", serif;
             font-style: italic;
             font-weight: 420;
             font-size: 1.2rem;
@@ -225,8 +209,8 @@
         #hint {
             padding: 0 22px calc(env(safe-area-inset-bottom) + 18px);
             text-align: center;
-            color: var(--faint);
-            font-size: .82rem;
+            color: var(--muted);
+            font-size: .9rem;
             line-height: 1.5;
         }
 
@@ -264,14 +248,14 @@
 <body>
 
     <header>
-        <button id="back-btn" aria-label="Back to Mitra" onclick="location.href='index.html'">
+        <a id="back-btn" aria-label="Back to the chat" href="/src/chat/app.html">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2"
                 stroke-linecap="round" stroke-linejoin="round">
                 <path d="M15 18l-6-6 6-6" />
             </svg>
-        </button>
+        </a>
         <span class="brand">Mitra</span>
-        <span class="brand-sub">see her in your space</span>
+        <span class="brand-sub">see Mitra in your space</span>
     </header>
 
     <div id="stage">
@@ -280,16 +264,7 @@
             <span>loading avatar…</span>
         </div>
 
-        <!--
-      MODEL_GLB_URL / MODEL_USDZ_URL: placeholder assets from Google's
-      model-viewer sample library, used to validate the full AR pipeline
-      (Android WebXR + iOS Quick Look) before the real rigged Mitra avatar
-      export is ready. To swap in the real avatar later, change ONLY the
-      src and ios-src attributes below, nothing else on this page needs
-      to change.
-    -->
-        <model-viewer id="mitra-model" src="https://modelviewer.dev/shared-assets/models/Astronaut.glb"
-            ios-src="https://modelviewer.dev/shared-assets/models/Astronaut.usdz" alt="Mitra avatar (placeholder model)"
+        <model-viewer id="mitra-model" src="/models/cute-robot.glb" alt="Mitra, a small white and navy robot"
             ar ar-modes="webxr scene-viewer quick-look" camera-controls auto-rotate shadow-intensity="1.1"
             exposure="1.0" environment-image="neutral" poster="" loading="eager" reveal="auto">
             <button id="ar-launch" slot="ar-button">
@@ -303,41 +278,13 @@
         </model-viewer>
 
         <div id="not-supported">
-            <span>AR isn't available on this device or browser.</span>
-            <span>Try Chrome on Android or Safari on iOS, with camera access allowed.</span>
+            <span>Mitra couldn't load. Check your connection and refresh the page.</span>
         </div>
     </div>
 
     <p id="hint">Tap <b>view in your space</b>, then point your camera at a flat surface like the floor or a desk.</p>
 
-    <script>
-        (function () {
-            "use strict";
-            var mv = document.getElementById("mitra-model");
-            var loading = document.getElementById("loading");
-            var notSupported = document.getElementById("not-supported");
-
-            mv.addEventListener("load", function () {
-                loading.classList.add("hide");
-            });
-            mv.addEventListener("error", function () {
-                loading.classList.add("hide");
-                notSupported.classList.add("show");
-            });
-
-            mv.addEventListener("ar-status", function (e) {
-                if (e.detail.status === "not-presenting" && !mv.canActivateAR) {
-                    notSupported.classList.add("show");
-                }
-            });
-
-            setTimeout(function () {
-                if (mv.canActivateAR === false) {
-                    notSupported.classList.add("show");
-                }
-            }, 2500);
-        })();
-    </script>
+    <script type="module" src="./ar.js"></script>
 </body>
 
 </html>

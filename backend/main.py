@@ -24,11 +24,17 @@ import json
 import base64 as b64
 from collections import defaultdict, deque
 
+from dotenv import load_dotenv
+
+# Must run before crypto_utils is imported: that module reads MITRA_MASTER_KEY
+# from the environment at import time.
+load_dotenv()
+
 from fastapi import FastAPI, Request, Header, HTTPException
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from dotenv import load_dotenv
 
 from google import genai
 from google.genai import types
@@ -36,9 +42,7 @@ from google.genai import types
 import firebase_admin
 from firebase_admin import credentials, auth as firebase_auth
 
-from crypto_utils import encrypt_message, decrypt_message, derive_user_key
-
-load_dotenv()
+from crypto_utils import derive_user_key
 
 # ----------------------------------------------------------------------------
 # config
@@ -54,7 +58,21 @@ ALLOWED_ORIGINS = [o.strip() for o in _origins.split(",") if o.strip()]
 
 MAX_HISTORY = 20          # cap turns sent to the model (cost control)
 RATE_LIMIT = 30           # max /chat requests ...
-RATE_WINDOW = 60          # ... per this many seconds, per IP
+RATE_WINDOW = 60          # ... per this many seconds, per caller
+KEY_RATE_LIMIT = 20       # max /session-key requests per RATE_WINDOW, per IP
+MAX_BODY_BYTES = 1_000_000   # clients send their whole thread, so leave headroom
+MAX_MESSAGE_CHARS = 4000     # longest single message forwarded to the model
+
+def _env_flag(name: str, default: bool = False) -> bool:
+    value = os.environ.get(name, "").strip().lower()
+    return default if not value else value in ("1", "true", "yes", "on")
+
+# When true, /chat needs a Firebase login (crisis replies never do). Leave it off
+# until every released client sends the token: turning it on locks out older apps.
+REQUIRE_CHAT_AUTH = _env_flag("REQUIRE_CHAT_AUTH")
+# Behind Render's proxy the socket address is the proxy, so all users would share
+# one rate limit. Only trust forwarding headers when a proxy really sets them.
+TRUST_PROXY_HEADERS = _env_flag("TRUST_PROXY_HEADERS", default=bool(os.environ.get("RENDER")))
 
 # HARD COST CEILING: max model calls per day across ALL users. Google Cloud
 # "budgets" only email you — they never stop spending. This does. At roughly
@@ -62,32 +80,28 @@ RATE_WINDOW = 60          # ... per this many seconds, per IP
 # Tune via env without code change. Crisis replies are NOT counted or blocked
 # by this — they never call the model and must always work.
 MAX_DAILY_MSGS = int(os.environ.get("MAX_DAILY_MSGS", "5000"))
-# Fair-share layer: max model calls per user (IP) per day, so one heavy user
+# Fair-share layer: max model calls per user (account, or IP if signed out) per day, so one heavy user
 # can't drain the global budget for everyone. Resets at midnight with the
 # global counter. 150/day is a LOT of heart-to-heart for one person.
 PER_IP_DAILY = int(os.environ.get("PER_IP_DAILY", "150"))
 _day_state = [time.strftime("%Y-%m-%d"), 0]   # [date, global count] — in-memory, resets on redeploy (fine: protective, not accounting)
-_ip_daily = defaultdict(int)                   # per-IP counts for the current date
+_caller_daily = defaultdict(int)               # per-caller counts for the current date
 
 def _roll_day():
     today = time.strftime("%Y-%m-%d")
     if _day_state[0] != today:
         _day_state[0] = today
         _day_state[1] = 0
-        _ip_daily.clear()
+        _caller_daily.clear()
+        _last_safe.clear()
 
-def daily_capped() -> bool:
+def daily_capped(caller: str) -> bool:
+    """Count one model call, unless this caller or the whole service is at its cap."""
     _roll_day()
-    if _day_state[1] >= MAX_DAILY_MSGS:
+    if _day_state[1] >= MAX_DAILY_MSGS or _caller_daily[caller] >= PER_IP_DAILY:
         return True
     _day_state[1] += 1
-    return False
-
-def ip_daily_capped(ip: str) -> bool:
-    _roll_day()
-    if _ip_daily[ip] >= PER_IP_DAILY:
-        return True
-    _ip_daily[ip] += 1
+    _caller_daily[caller] += 1
     return False
 
 if not GEMINI_API_KEY:
@@ -375,42 +389,137 @@ QUOTA_REPLIES = [
     "I hate this timing, but I've hit my daily talking limit. It resets soon. This conversation matters to me — come back in a bit?",
 ]
 
-# Per-IP memory of the last safe-reply variant served, so a student who trips
+# Per-caller memory of the last safe-reply variant served, so a student who trips
 # the crisis net twice in a row never sees the exact same message back-to-back.
 _last_safe: dict = {}
 
-def pick_safe_reply(ip: str) -> str:
+def pick_safe_reply(caller: str) -> str:
     idx = random.randrange(len(SAFE_REPLIES))
-    if _last_safe.get(ip) == idx:
+    if _last_safe.get(caller) == idx:
         idx = (idx + 1) % len(SAFE_REPLIES)
-    _last_safe[ip] = idx
+    _last_safe[caller] = idx
     return SAFE_REPLIES[idx]
 
 
 # ----------------------------------------------------------------------------
 # app
 # ----------------------------------------------------------------------------
-app = FastAPI(title="Mitra backend")
+class BodyLimitMiddleware:
+    """Reject oversized bodies while they arrive, before they are held in memory."""
 
+    def __init__(self, app, max_bytes: int):
+        self.app = app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] in ("GET", "HEAD", "OPTIONS"):
+            return await self.app(scope, receive, send)
+
+        chunks, size = [], 0
+        while True:
+            event = await receive()
+            if event["type"] == "http.disconnect":
+                return
+            chunk = event.get("body", b"")
+            size += len(chunk)
+            if size > self.max_bytes:
+                response = JSONResponse({"error": "That message is too long."}, status_code=413)
+                return await response(scope, receive, send)
+            chunks.append(chunk)
+            if not event.get("more_body"):
+                break
+
+        body, replayed = b"".join(chunks), False
+
+        async def replay():
+            nonlocal replayed
+            if replayed:
+                return await receive()   # lets streaming notice a disconnect
+            replayed = True
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        await self.app(scope, replay, send)
+
+
+# Interactive API docs are a map of the service, so they are opt-in.
+_docs = _env_flag("ENABLE_DOCS")
+app = FastAPI(
+    title="Mitra backend",
+    docs_url="/docs" if _docs else None,
+    redoc_url=None,
+    openapi_url="/openapi.json" if _docs else None,
+)
+
+app.add_middleware(BodyLimitMiddleware, max_bytes=MAX_BODY_BYTES)
+
+if "*" in ALLOWED_ORIGINS:
+    print("WARNING: ALLOWED_ORIGINS contains '*'. Any website can call this backend.")
+
+# Added last so it is outermost: error responses need CORS headers too.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
     allow_methods=["POST", "GET"],
-    allow_headers=["*"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
-# very small in-memory rate limiter (per IP). Good enough for a campus prototype.
-_hits = defaultdict(deque)
 
-def rate_limited(ip: str) -> bool:
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+# very small in-memory rate limiter. Good enough for a campus prototype.
+_hits: dict = {}
+
+def rate_limited(key: str, limit: int = RATE_LIMIT) -> bool:
     now = time.time()
-    q = _hits[ip]
+    if len(_hits) > 5000:   # forget idle callers so this can't grow forever
+        for stale in [k for k, q in _hits.items() if not q or now - q[-1] > RATE_WINDOW]:
+            del _hits[stale]
+    q = _hits.setdefault(key, deque())
     while q and now - q[0] > RATE_WINDOW:
         q.popleft()
-    if len(q) >= RATE_LIMIT:
+    if len(q) >= limit:
         return True
     q.append(now)
     return False
+
+
+def client_ip(request: Request) -> str:
+    if TRUST_PROXY_HEADERS:
+        # Cloudflare (in front of Render) overwrites cf-connecting-ip, so a caller
+        # can't forge it. x-forwarded-for is only the fallback.
+        forwarded = request.headers.get("cf-connecting-ip") or \
+            request.headers.get("x-forwarded-for", "").split(",")[0]
+        if forwarded.strip():
+            return forwarded.strip()[:64]
+    return request.client.host if request.client else "unknown"
+
+
+async def uid_from_header(authorization: str | None) -> str | None:
+    """Firebase uid for a valid 'Bearer <id token>' header, otherwise None."""
+    if not authorization or not authorization.startswith("Bearer ") or not firebase_admin._apps:
+        return None
+    try:
+        # Blocking: may fetch Google's public keys over the network.
+        decoded = await run_in_threadpool(
+            firebase_auth.verify_id_token, authorization.split(" ", 1)[1].strip()
+        )
+    except Exception:
+        # Never leak WHY verification failed (expired vs malformed vs forged).
+        return None
+    return decoded.get("uid")
+
+
+async def stream_words(text: str):
+    for part in re.findall(r"\S+\s*", text):
+        yield part
+        await asyncio.sleep(0.02)   # gentle "typing" feel
 
 
 class Message(BaseModel):
@@ -423,11 +532,11 @@ class ChatRequest(BaseModel):
 
 @app.get("/health")
 def health():
-    return {"ok": True, "model": GEMINI_MODEL, "key_set": bool(GEMINI_API_KEY)}
+    return {"ok": True, "status": "ok"}
 
 
 @app.get("/session-key")
-async def session_key(authorization: str = Header(None)):
+async def session_key(request: Request, authorization: str = Header(None)):
     """
     Client calls this once after Firebase login, sending:
         Authorization: Bearer <firebase-id-token>
@@ -441,78 +550,62 @@ async def session_key(authorization: str = Header(None)):
     stored anywhere — derived fresh, sent, done. Client keeps it in memory
     (Web Crypto non-extractable import) for the session only.
     """
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Missing or malformed Authorization header")
+    if rate_limited("key:" + client_ip(request), KEY_RATE_LIMIT):
+        raise HTTPException(status_code=429, detail="Too many requests")
+    if not firebase_admin._apps:
+        raise HTTPException(status_code=503, detail="Sign-in is temporarily unavailable")
 
-    id_token = authorization.split(" ", 1)[1].strip()
-
-    try:
-        decoded = firebase_auth.verify_id_token(id_token)
-    except Exception:
-        # Never leak WHY verification failed (expired vs malformed vs forged) —
-        # that's an oracle an attacker could use to probe token validity.
-        raise HTTPException(status_code=401, detail="Invalid or expired session")
-
-    uid = decoded.get("uid")
+    uid = await uid_from_header(authorization)
     if not uid:
-        raise HTTPException(status_code=401, detail="Invalid session")
+        raise HTTPException(status_code=401, detail="Invalid or expired session")
 
     key_bytes = derive_user_key(uid)
     return {"key": b64.b64encode(key_bytes).decode("utf-8")}
 
 
 @app.post("/chat")
-async def chat(req: ChatRequest, request: Request):
-    ip = request.client.host if request.client else "unknown"
-    if rate_limited(ip):
-        return JSONResponse({"error": "Too many messages, take a breath and try again in a minute."}, status_code=429)
-    if client is None:
-        return JSONResponse({"error": "Server is missing its GEMINI_API_KEY."}, status_code=500)
+async def chat(req: ChatRequest, request: Request, authorization: str = Header(None)):
+    ip = client_ip(request)
 
-    # build conversation history for Gemini (role "model" for Mitra's turns)
-    history = req.messages[-MAX_HISTORY:]
-    contents = []
-    for m in history:
-        text = (m.content or "").strip()
-        if not text:
-            continue
-        role = "model" if m.role == "mitra" else "user"
-        contents.append(types.Content(role=role, parts=[types.Part.from_text(text=text)]))
-
-    if not contents:
+    history = [m for m in req.messages if (m.content or "").strip()][-MAX_HISTORY:]
+    if not history:
         return JSONResponse({"error": "empty message"}, status_code=400)
 
     # ---- CRISIS SAFETY NET (layer 1: server-side, model-independent) ----
-    # Find the latest user message. If it trips the crisis net, we do NOT rely on
-    # the model at all — we stream a guaranteed complete, safe reply. This is the
-    # reason a struggling student can never get a dangling half-message here.
-    latest_user = ""
-    for m in reversed(history):
-        if m.role == "user" and (m.content or "").strip():
-            latest_user = m.content
-            break
-
+    # Runs before EVERY limit, login check and configuration error on purpose: a
+    # student in crisis must always get the full safe reply. It costs no model
+    # call, so there is nothing to protect by blocking it.
+    latest_user = next((m.content for m in reversed(history) if m.role != "mitra"), "")
     if is_crisis(latest_user):
-        reply = pick_safe_reply(ip)
+        return StreamingResponse(stream_words(pick_safe_reply(ip)), media_type="text/plain; charset=utf-8")
 
-        async def safe_stream():
-            for part in re.findall(r"\S+\s*", reply):
-                yield part
-                await asyncio.sleep(0.02)   # gentle "typing" feel
-        return StreamingResponse(safe_stream(), media_type="text/plain; charset=utf-8")
+    # Cheap per-IP check before token verification, which is comparatively expensive.
+    # Higher than the per-account limit because a hostel can share one address.
+    if rate_limited("ip:" + ip, RATE_LIMIT * 4):
+        return JSONResponse({"error": "Too many messages, take a breath and try again in a minute."}, status_code=429)
+
+    uid = await uid_from_header(authorization)
+    if REQUIRE_CHAT_AUTH and not uid:
+        return JSONResponse({"error": "Please log in again."}, status_code=401)
+    caller = "uid:" + uid if uid else "guest:" + ip
+    if rate_limited(caller):
+        return JSONResponse({"error": "Too many messages, take a breath and try again in a minute."}, status_code=429)
+
+    if client is None:
+        return JSONResponse({"error": "Mitra is unavailable right now."}, status_code=503)
 
     # ---- DAILY LIMITS (cost ceiling + fair share) ----
-    # Checked AFTER the crisis net on purpose: a student in crisis always gets
-    # the full safe reply (it's free — no model call). Everyone else gets the
-    # honest "out of words for today" message once a cap is hit.
-    if ip_daily_capped(ip) or daily_capped():
-        capped_reply = random.choice(QUOTA_REPLIES)
+    if daily_capped(caller):
+        return StreamingResponse(stream_words(random.choice(QUOTA_REPLIES)), media_type="text/plain; charset=utf-8")
 
-        async def capped_stream():
-            for part in re.findall(r"\S+\s*", capped_reply):
-                yield part
-                await asyncio.sleep(0.02)
-        return StreamingResponse(capped_stream(), media_type="text/plain; charset=utf-8")
+    # role "model" is Mitra's own turns
+    contents = [
+        types.Content(
+            role="model" if m.role == "mitra" else "user",
+            parts=[types.Part.from_text(text=m.content.strip()[:MAX_MESSAGE_CHARS])],
+        )
+        for m in history
+    ]
 
     config = types.GenerateContentConfig(
         system_instruction=SYSTEM_PROMPT,
@@ -559,7 +652,7 @@ async def chat(req: ChatRequest, request: Request):
                     pass
             if not got_any:
                 # whole reply was blocked -> serve a full, safe, complete reply
-                for part in re.findall(r"\S+\s*", pick_safe_reply(ip)):
+                for part in re.findall(r"\S+\s*", pick_safe_reply(caller)):
                     yield part
             elif safety_blocked:
                 # model started, then got cut off on sensitive content -> never leave it dangling
@@ -569,8 +662,9 @@ async def chat(req: ChatRequest, request: Request):
                 # leaving a broken fragment (which the model would otherwise "explain" oddly later)
                 yield " ..."
         except Exception as e:
-            print("Gemini error:", repr(e))
             msg = repr(e)
+            # Type and status only: the full error can echo request details.
+            print("Gemini error:", type(e).__name__, getattr(e, "code", ""))
             if "RESOURCE_EXHAUSTED" in msg or "429" in msg or "quota" in msg.lower():
                 # API quota/rate limit hit — tell the truth in Mitra's voice
                 # instead of a vague "glitch" that invites pointless retries.

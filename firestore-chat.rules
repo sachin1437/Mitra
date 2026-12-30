@@ -1,0 +1,18 @@
+// ADD these blocks to your existing Firestore rules, next to firestore-metrics.rules.
+// Check them in the Rules Playground (and with the Android app) before publishing.
+//
+// Chats: only the signed-in owner can touch them.
+match /users/{uid}/chats/{chatId} {
+  allow read, delete: if request.auth != null && request.auth.uid == uid;
+  allow create, update: if request.auth != null && request.auth.uid == uid
+    && request.resource.data.messages is list;
+}
+
+// Feedback: signed-in people can send it as themselves. Nobody can read it from a client.
+match /feedback/{doc} {
+  allow read, update, delete: if false;
+  allow create: if request.auth != null
+    && request.resource.data.uid == request.auth.uid
+    && request.resource.data.text is string
+    && request.resource.data.text.size() <= 2000;
+}

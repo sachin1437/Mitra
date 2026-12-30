@@ -1,4 +1,33 @@
 [build]
-    base="frontend"
-    command="npm run build"
-    publish="dist"
+    base = "frontend"
+    command = "npm run build"
+    publish = "dist"
+
+# The chat has a short address. Its original one keeps working.
+[[redirects]]
+    from = "/chat"
+    to = "/src/chat/app.html"
+    status = 200
+
+# Everything else that isn't a file belongs to the React app (/privacy, /terms).
+[[redirects]]
+    from = "/*"
+    to = "/index.html"
+    status = 200
+
+[[headers]]
+    for = "/*"
+    [headers.values]
+    # If the backend address or Firebase project changes, update connect-src and frame-src.
+    # blob: and gstatic are for the AR viewer; the Google entries are for Firebase login.
+    Content-Security-Policy = "default-src 'self'; script-src 'self' blob: 'wasm-unsafe-eval' https://apis.google.com https://www.google.com/recaptcha/ https://www.gstatic.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' data: blob: https://mitra-chat-backend.onrender.com https://*.googleapis.com https://www.gstatic.com https://www.google.com/recaptcha/; worker-src 'self' blob:; frame-src https://mitra-chat-fdc4a.firebaseapp.com https://www.google.com/recaptcha/; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+    X-Frame-Options = "DENY"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    Permissions-Policy = "camera=(self), microphone=(self), xr-spatial-tracking=(self), geolocation=(), payment=(), usb=()"
+    Strict-Transport-Security = "max-age=31536000"
+
+[[headers]]
+    for = "/assets/*"
+    [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
